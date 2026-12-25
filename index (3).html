@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cine para dos</title>
+<style>
+body{margin:0;background:#111;color:#eee;font-family:system-ui;padding:12px;text-align:center}
+button,input{font-size:16px;padding:10px;margin:4px;border-radius:8px;border:0}
+video{width:100%;background:#000;border-radius:8px}
+#movie{max-height:50vh}
+.cams{display:flex;gap:8px;margin-top:8px}.cams video{width:50%;aspect-ratio:3/4;object-fit:cover}
+</style></head><body>
+<h3>Cine para dos</h3>
+<div id="start"><button id="create">Crear sala</button><br>
+<input id="code" placeholder="Código" inputmode="numeric"><button id="join">Unirme</button></div>
+<p id="status"></p>
+<video id="movie" controls playsinline></video>
+<label id="ownbox"><input type="checkbox" id="own"> Los dos ya tenemos el video (no enviarlo)<br></label>
+<label id="pick">Elegir video: <input type="file" id="file" accept="video/*"></label>
+<div class="cams"><video id="me" autoplay playsinline muted></video><video id="other" autoplay playsinline></video></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('status').textContent=t, movie=$('movie');
+let peer,conn,stream,host,parts=[],meta,got=0,ignore=0;
+async function camera(){
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:320},height:{ideal:240},frameRate:{ideal:15,max:20}},audio:{echoCancellation:true}});$('me').srcObject=stream;return true}
+  catch(e){say('Permite el acceso a la cámara y al micrófono.');return false}
+}
+function showCall(c){c.on('stream',s=>{$('other').srcObject=s;$('other').play().catch(()=>say('Toca el video de la otra persona.'))})}
+$('other').onclick=()=>$('other').play();
+function setup(c){
+  conn=c;
+  c.on('open',()=>{say(host?'Conectados. Elige el video.':'Conectados. Espera el video.');$('start').hidden=true;$('pick').hidden=!host;$('ownbox').hidden=!host;if(host&&$('file').files[0])useFile()});
+  c.on('data',receive);
+  c.on('close',()=>say('Se perdió la conexión. Recarguen la página.'));
+}
+$('create').onclick=async()=>{
+  if(!await camera())return;
+  host=true;const code=String(Math.floor(100000+Math.random()*900000));
+  peer=new Peer('cine2-'+code);
+  peer.on('open',()=>say('Tu código: '+code));
+  peer.on('connection',c=>{if(conn&&conn.open)return c.close();setup(c)});
+  peer.on('call',call=>{call.answer(stream);showCall(call)});
+  peer.on('error',e=>say('Error: '+e.type));
+};
+$('join').onclick=async()=>{
+  if(!await camera())return;
+  const id='cine2-'+$('code').value.trim();
+  peer=new Peer();say('Conectando…');
+  peer.on('open',()=>{setup(peer.connect(id,{reliable:true,serialization:'raw'}))});
+  peer.on('error',e=>say('No se pudo conectar: '+e.type));
+};
+let called;
+function startCall(){if(!called){called=true;showCall(peer.call(conn.peer,stream))}}
+const msg=o=>conn&&conn.open&&conn.send(JSON.stringify(o));
+async function useFile(){
+  const f=$('file').files[0];if(!f)return;
+  movie.src=URL.createObjectURL(f);
+  if(!(conn&&conn.open))return say('Video cargado. Ahora crea la sala o únete.');
+  if(!host){startCall();msg({t:'ready'});return say('Video listo. Denle play.')}
+  if($('own').checked){msg({t:'own'});return say('La otra persona debe elegir el mismo video.')}
+  $('file').disabled=true;
+  msg({t:'file',size:f.size,type:f.type});
+  const dc=conn.dataChannel,step=16384;
+  for(let i=0;i<f.size;i+=step){
+    while(dc.bufferedAmount>1e6)await new Promise(r=>setTimeout(r,20));
+    conn.send(await f.slice(i,i+step).arrayBuffer());
+    if(i%(step*64)==0)say('Enviando '+Math.round(i/f.size*100)+'%');
+  }
+  say('Enviando lo último…');
+}
+$('file').onchange=useFile;
+function receive(d){
+  if(typeof d!='string'){
+    parts.push(d);got+=d.byteLength;say('Recibiendo '+Math.round(got/meta.size*100)+'%');
+    if(got>=meta.size){movie.src=URL.createObjectURL(new Blob(parts,{type:meta.type}));parts=[];say('Video listo. Denle play.');msg({t:'ready'});startCall()}
+    return;
+  }
+  const m=JSON.parse(d);
+  if(m.t=='own'){$('pick').hidden=false;if($('file').files[0])useFile();else say('Elige el mismo video en tu celular.')}
+  else if(m.t=='file'){meta=m;parts=[];got=0}
+  else if(m.t=='ready'){say('Video listo. Denle play.');$('file').disabled=false}
+  else{
+    ignore=Date.now()+600;
+    if(Math.abs(movie.currentTime-m.time)>0.5)movie.currentTime=m.time;
+    if(m.t=='play')movie.play().catch(()=>say('Toca play para continuar.'));
+    if(m.t=='pause')movie.pause();
+  }
+}
+movie.src='pelicula.mp4';
+const resume=()=>['me','other'].forEach(i=>{const v=$(i);if(v.srcObject)v.play().catch(()=>{})});
+movie.addEventListener('playing',resume);
+['me','other'].forEach(i=>$(i).addEventListener('pause',()=>setTimeout(resume,300)));
+['play','pause','seeked'].forEach(t=>movie.addEventListener(t,()=>{if(Date.now()>ignore)msg({t,time:movie.currentTime})}));
+</script></body></html>
